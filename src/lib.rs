@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-rootfs-discovery — root filesystem identification.
 //!
 //! Uses `findmnt`/`lsblk`/`/proc/mounts` to identify the root

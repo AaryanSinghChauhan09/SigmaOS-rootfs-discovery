@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use rootfs_discovery::*;
 
 fn main() {
