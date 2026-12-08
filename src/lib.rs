@@ -1,240 +1,207 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-rootfs-discovery: rootfs discovery component model.
+//! SigmaOS-rootfs-discovery — root filesystem identification.
 //!
-//! Real implementation: discoverys, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Uses `findmnt`/`lsblk`/`/proc/mounts` to identify the root
+//! filesystem device, type, options, and backing device chain.
 
-use std::collections::BTreeMap;
-use std::fmt;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Discovery {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+/// Root filesystem info.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RootFs {
+    pub source: String,
+    pub fstype: String,
+    pub options: Vec<String>,
+    pub target: String,
+    pub maj_min: Option<(u32, u32)>,
+    pub device_path: Option<String>, // resolved /dev path if source is UUID=/LABEL=
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
+/// Parse `findmnt -n -o SOURCE,TARGET,FSTYPE,OPTIONS /` output.
+pub fn parse_findmnt(text: &str) -> Option<RootFs> {
+    let line = text.lines().next()?.trim();
+    // SOURCE may contain spaces if escaped; findmnt -n uses \x20? Assume simple split.
+    let mut parts = line.split_whitespace();
+    let source = parts.next()?.to_string();
+    let target = parts.next()?.to_string();
+    let fstype = parts.next()?.to_string();
+    let options = parts
+        .next()
+        .unwrap_or("")
+        .split(',')
+        .map(str::to_string)
+        .collect();
+    Some(RootFs {
+        source,
+        fstype,
+        options,
+        target,
+        maj_min: None,
+        device_path: None,
+    })
 }
 
-#[derive(Debug)]
-pub enum RootfsDiscoveryError {
-    EmptyDiscoveryName,
-    DuplicateDiscovery(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
+/// Parse `/proc/mounts` (or mtab) for the root entry "/".
+pub fn parse_mounts_root(text: &str) -> Option<RootFs> {
+    for line in text.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() >= 4 && f[1] == "/" {
+            return Some(RootFs {
+                source: f[0].to_string(),
+                fstype: f[2].to_string(),
+                options: f[3].split(',').map(str::to_string).collect(),
+                target: "/".into(),
+                maj_min: None,
+                device_path: None,
+            });
+        }
+    }
+    None
 }
 
-impl fmt::Display for RootfsDiscoveryError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyDiscoveryName => write!(f, "discovery name must not be empty"),
-            Self::DuplicateDiscovery(id) => write!(f, "duplicate discovery {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
-    }
-}
-
-impl std::error::Error for RootfsDiscoveryError {}
-
-pub struct RootfsDiscovery {
-    pub name: String,
-    discoverys: BTreeMap<String, Discovery>,
-    events: BTreeMap<String, Event>,
-}
-
-impl RootfsDiscovery {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            discoverys: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
-
-    pub fn add_discovery(&mut self, item: Discovery) -> Result<(), RootfsDiscoveryError> {
-        if item.name.trim().is_empty() {
-            return Err(RootfsDiscoveryError::EmptyDiscoveryName);
-        }
-        let id = item.id.clone();
-        if self.discoverys.contains_key(&id) {
-            return Err(RootfsDiscoveryError::DuplicateDiscovery(id.clone()));
-        }
-        self.discoverys.insert(id, item);
-        Ok(())
-    }
-
-    pub fn discovery_count(&self) -> usize {
-        self.discoverys.len()
-    }
-
-    pub fn get_discovery(&self, id: &str) -> Option<&Discovery> {
-        self.discoverys.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), RootfsDiscoveryError> {
-        if event.subject.trim().is_empty() {
-            return Err(RootfsDiscoveryError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn discoverys(&self) -> impl Iterator<Item = &Discovery> {
-        self.discoverys.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.discoverys.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, RootfsDiscoveryError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(RootfsDiscoveryError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || RootfsDiscoveryError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_discovery(Discovery {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+/// Parse `/proc/self/mountinfo` for the root entry, returning
+/// (maj,min,root, mountpoint). Format: id parent maj:min root mnt opts...
+pub fn parse_mountinfo_root(text: &str) -> Option<((u32, u32), String)> {
+    for line in text.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() >= 5 {
+            // mount point is field 4; find the entry whose mnt is "/"
+            // optional fields between mnt and fs-type complicate this;
+            // field 4 is mount point per proc(5).
+            if f[4] == "/" {
+                let (maj, min) = f[2]
+                    .split_once(':')
+                    .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))?;
+                return Some(((maj, min), f[3].to_string()));
             }
         }
-        Ok(store)
     }
+    None
+}
+
+/// Parse `lsblk -n -o NAME,TYPE,MOUNTPOINTS` tree for the device backing "/".
+pub fn parse_lsblk(text: &str) -> Vec<(String, String, String)> {
+    text.lines()
+        .filter_map(|l| {
+            let t = l.trim();
+            if t.is_empty() {
+                return None;
+            }
+            // columns: NAME TYPE MOUNTPOINTS (mountpoints may be empty/multi)
+            let mut it = t.split_whitespace();
+            let name = it.next()?.to_string();
+            let ty = it.next()?.to_string();
+            let mnt = it.next().unwrap_or("").to_string();
+            Some((name, ty, mnt))
+        })
+        .collect()
+}
+
+/// Resolve a findmnt source like UUID=xxx or LABEL=yyy via blkid.
+pub fn resolve_source(source: &str) -> Option<String> {
+    if source.starts_with("UUID=") || source.starts_with("LABEL=") {
+        // caller should run `blkid -o device -t <token>`
+        return None;
+    }
+    if source.starts_with("/dev/") {
+        return Some(source.to_string());
+    }
+    // mapper paths like /dev/mapper/... already covered
+    None
+}
+
+/// Classify the root device kind.
+pub fn device_kind(source: &str) -> &'static str {
+    if source.starts_with("/dev/mapper/") || source.starts_with("/dev/dm-") {
+        "lvm/dm"
+    } else if source.starts_with("/dev/nvme") {
+        "nvme"
+    } else if source.starts_with("/dev/sd") {
+        "scsi/sata"
+    } else if source.starts_with("/dev/mmcblk") {
+        "mmc"
+    } else if source.contains("overlay") {
+        "overlay"
+    } else {
+        "other"
+    }
+}
+
+/// Risk findings: ro root, noatime missing, tmpfs root, etc.
+pub fn findings(root: &RootFs) -> Vec<String> {
+    let mut f = Vec::new();
+    let opts: Vec<&str> = root.options.iter().map(String::as_str).collect();
+    if opts.contains(&"ro") {
+        f.push("root mounted read-only".into());
+    }
+    if opts.contains(&"errors=remount-ro") { /* normal */
+    } else if !opts.iter().any(|o| o.starts_with("errors=")) {
+        f.push("no errors= mount option".into());
+    }
+    if root.fstype == "tmpfs" || root.fstype == "ramfs" {
+        f.push("root on volatile fs — changes lost on reboot".into());
+    }
+    if !opts.contains(&"relatime") && !opts.contains(&"noatime") {
+        f.push("no relatime/noatime — excessive atime writes".into());
+    }
+    f
+}
+
+/// Live root info: /proc/mounts merged with mountinfo maj:min.
+pub fn live_root() -> Option<RootFs> {
+    let text = std::fs::read_to_string("/proc/mounts").ok()?;
+    let mut r = parse_mounts_root(&text)?;
+    if let Ok(mi) = std::fs::read_to_string("/proc/self/mountinfo") {
+        if let Some(((maj, min), _)) = parse_mountinfo_root(&mi) {
+            r.maj_min = Some((maj, min));
+        }
+    }
+    Some(r)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_discovery(id: &str, name: &str) -> Discovery {
-        Discovery {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn findmnt_parse() {
+        let r = parse_findmnt("/dev/nvme0n1p2 / ext4 rw,relatime,errors=remount-ro 0 0\n").unwrap();
+        assert_eq!(r.source, "/dev/nvme0n1p2");
+        assert_eq!(r.fstype, "ext4");
+        assert!(r.options.contains(&"relatime".to_string()));
     }
 
     #[test]
-    fn test_create() {
-        let m = RootfsDiscovery::new("RootfsDiscovery");
-        assert_eq!(m.name, "RootfsDiscovery");
-        assert_eq!(m.discovery_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn mounts_root() {
+        let t = "tmpfs /run tmpfs rw 0 0\n/dev/sda1 / ext4 rw,relatime 0 0\n";
+        let r = parse_mounts_root(t).unwrap();
+        assert_eq!(r.source, "/dev/sda1");
+        assert_eq!(r.fstype, "ext4");
+        assert!(r.options.contains(&"relatime".to_string()));
     }
 
     #[test]
-    fn test_add_discovery() {
-        let mut m = RootfsDiscovery::new("RootfsDiscovery");
-        m.add_discovery(sample_discovery("a1", "Alpha")).unwrap();
-        assert_eq!(m.discovery_count(), 1);
-        assert!(m.get_discovery("a1").is_some());
+    fn mountinfo_root() {
+        let t = "24 1 259:2 / / rw,relatime - ext4 /dev/nvme0n1p2 rw\n";
+        let ((maj, min), root) = parse_mountinfo_root(t).unwrap();
+        assert_eq!((maj, min), (259, 2));
+        assert_eq!(root, "/");
     }
 
     #[test]
-    fn test_empty_name_rejected() {
-        let mut m = RootfsDiscovery::new("RootfsDiscovery");
-        assert!(m.add_discovery(sample_discovery("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = RootfsDiscovery::new("RootfsDiscovery");
-        m.add_discovery(sample_discovery("x", "One")).unwrap();
-        assert!(m.add_discovery(sample_discovery("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = RootfsDiscovery::new("RootfsDiscovery");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
+    fn findings_ro() {
+        let r = RootFs {
+            source: "/dev/x".into(),
+            fstype: "ext4".into(),
+            options: vec!["ro".into(), "relatime".into()],
+            target: "/".into(),
+            maj_min: None,
+            device_path: None,
         };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+        let f = findings(&r);
+        assert!(f.iter().any(|s| s.contains("read-only")));
+    }
+
+    #[test]
+    fn kind() {
+        assert_eq!(device_kind("/dev/nvme0n1p2"), "nvme");
+        assert_eq!(device_kind("/dev/mapper/vg-root"), "lvm/dm");
     }
 }

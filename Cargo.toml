@@ -8,3 +8,7 @@ description = "SigmaOS rootfs-discovery component - boot"
 [lib]
 name = "rootfs_discovery"
 path = "src/lib.rs"
+
+[[bin]]
+name = "SigmaOS-rootfs-discovery"
+path = "src/main.rs"
