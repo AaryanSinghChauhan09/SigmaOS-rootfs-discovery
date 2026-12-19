@@ -1,6 +1,6 @@
 ---
 name: sigmaos-rootfs-discovery-maintenance
-description: Maintain SigmaOS-rootfs-discovery (system): rootfs discovery component
+description: "Maintain SigmaOS-rootfs-discovery (system): rootfs discovery component"
 ---
 
 # SigmaOS-rootfs-discovery Maintenance & Parity Skill
