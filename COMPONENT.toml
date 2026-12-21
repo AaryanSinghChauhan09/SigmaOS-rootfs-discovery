@@ -7,7 +7,7 @@ description = "root filesystem identification"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["SigmaOS-rootfs-discovery", "sigmaos-rootfs-discovery"]
 depends_on = []
 
 [maturity]
