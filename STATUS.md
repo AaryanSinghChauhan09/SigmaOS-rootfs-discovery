@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** rootfs discovery component
+- **Description:** root filesystem identification
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-rootfs-discovery` · Version `0.1.0` · Kind `boot` · Category `Boot`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No
