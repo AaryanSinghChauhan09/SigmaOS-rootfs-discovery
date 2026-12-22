@@ -4,7 +4,7 @@ rootfs discovery component
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `SigmaOS-rootfs-discovery`, `sigmaos-rootfs-discovery`
 - **Maturity:** Implemented
 - **Language:** rust
 
