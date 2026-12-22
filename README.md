@@ -1,6 +1,6 @@
 # SigmaOS-rootfs-discovery
 
-- **Description:** rootfs discovery component
+- **Description:** root filesystem identification
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~231 non-empty LOC
 - **Tests:** `tests/` present
